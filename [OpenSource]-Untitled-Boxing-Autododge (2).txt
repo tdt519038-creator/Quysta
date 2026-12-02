@@ -1,0 +1,116 @@
+local player = game.Players.LocalPlayer
+local RS = game.RunService
+local ReplicatedStorage = game.ReplicatedStorage
+
+local lastPerfect = nil
+local queuedDodge = nil  -- Lưu đòn chờ khi đang dash
+
+if getgenv().dodge then
+    getgenv().dodge:Disconnect()
+end
+if getgenv().dodgeChar then
+    getgenv().dodgeChar:Disconnect()
+end
+
+local function getState()
+    local states = game.Workspace:FindFirstChild("States")
+    if not states then return nil end
+    return states:FindFirstChild(player.Name)
+end
+
+local function getOpponent()
+    local state = getState()
+    if not state then return nil end
+    local occupied = state:FindFirstChild("Occupied")
+    if not occupied then return nil end
+    local locked = occupied:FindFirstChild("LockedOn")
+    if locked then return locked.Value end
+    return nil
+end
+
+local function isDashing()
+    local state = getState()
+    if not state then return false end
+    local occupied = state:FindFirstChild("Occupied")
+    if not occupied then return false end
+    local dash = occupied:FindFirstChild("Dashing")
+    if dash then return dash.Value end
+    return false
+end
+
+local function fireDash(direction)
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    local dash = events and events:FindFirstChild("ForceDash")
+    if not dash then return end
+    dash:Fire({Direction = direction})
+end
+
+-- Thực hiện dodge + 1 lần retry nếu Fire đầu chưa kịp nhận
+local function executeDodge(direction)
+    fireDash(direction)
+    RS.Heartbeat:Once(function()
+        if not isDashing() then
+            fireDash(direction)
+        end
+    end)
+end
+
+local function mainLoop()
+    local character = player.Character
+    if not character then return end
+
+    local perfect = character:GetAttribute("Perfect")
+
+    -- Phát hiện đòn đánh MỚI
+    if perfect ~= nil and perfect ~= lastPerfect then
+        local direction = character:GetAttribute("NeededDirection")
+
+        if direction == "Left" or direction == "Right" or direction == "Backward" or direction == "Forward" then
+            local opponent = getOpponent()
+
+            if opponent then
+                local isFeinting = opponent:GetAttribute("IsFeinting") == true
+                               or opponent:GetAttribute("LocalIsFeinting") == true
+
+                if not isFeinting then
+                    local root = character:FindFirstChild("HumanoidRootPart")
+                    local eroot = opponent:FindFirstChild("HumanoidRootPart")
+                    local tooFar = root and eroot and (root.Position - eroot.Position).Magnitude > 6
+
+                    if not tooFar then
+                        lastPerfect = perfect  -- Đánh dấu đã xử lý TRƯỚC khi check dash
+
+                        if isDashing() then
+                            -- Đang dash → đưa vào queue, không bỏ qua nữa
+                            queuedDodge = {direction = direction}
+                        else
+                            -- Rảnh → né luôn
+                            queuedDodge = nil
+                            executeDodge(direction)
+                        end
+
+                        return  -- Không xử lý queue cùng frame
+                    end
+                end
+            end
+        end
+    end
+
+    -- Không có đòn mới → kiểm tra queue
+    -- Hễ dash xong là né ngay, không delay
+    if queuedDodge and not isDashing() then
+        local direction = queuedDodge.direction
+        queuedDodge = nil
+        executeDodge(direction)
+    end
+end
+
+getgenv().dodge = RS.Heartbeat:Connect(function()
+    if not player.Character then return end
+    mainLoop()
+end)
+
+getgenv().dodgeChar = player.CharacterAdded:Connect(function()
+    lastPerfect = nil
+    queuedDodge = nil
+end)
